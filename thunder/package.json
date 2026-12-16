@@ -1,0 +1,28 @@
+{
+  "name": "thunder-cua",
+  "version": "1.0.0",
+  "description": "Thunder — clean-room low-latency async Windows CUA engine (19 KB native C# BitBlt/dHash/SendInput daemon + incremental SSE streaming Cortex with speculative prefetch)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "thunder": "./dist/cli.js"
+  },
+  "scripts": {
+    "build:native": "node -e \"require('node:fs').mkdirSync('bin',{recursive:true})\" && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /optimize+ /target:exe /out:bin\\skydive-win.exe /r:System.Drawing.dll /r:System.Web.Extensions.dll native\\skydive-win.cs",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:native && npm run build:ts",
+    "test:unit": "tsc -p tsconfig.test.json && node --test dist-tests/**/*.test.js",
+    "test": "npm run build && npm run test:unit",
+    "doctor": "node dist/cli.js doctor",
+    "mc": "node dist/cli.js mc",
+    "run-goal": "node dist/cli.js run",
+    "compare": "node dist/cli.js compare"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
