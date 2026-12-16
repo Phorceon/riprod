@@ -1,4 +1,4 @@
-# open-cua-thunder
+# riprod
 
 Two clean-room Windows Computer Use engines in one repository:
 
