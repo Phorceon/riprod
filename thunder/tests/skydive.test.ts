@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import type { Writable } from "node:stream";
 import {
   IncrementalActionParser,
@@ -9,6 +12,7 @@ import {
   ThunderAcpServer,
   ThunderMcpServer,
   WinDaemonClient,
+  connectCodingAssistants,
   dhashDistance,
   mapFrameActionToScreen,
   type Action,
@@ -366,6 +370,37 @@ describe("skydive-native clean-room engine", () => {
       assert.ok(chunks.some((c) => c.includes("session/update") && c.includes("finished")));
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it("connectCodingAssistants auto-registers MCP and skills non-destructively across detected editors", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "riprod-connect-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".cursor"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { existing: { command: "foo" } } }));
+      fs.mkdirSync(path.join(tmp, ".config", "opencode"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, ".config", "opencode", "opencode.json"), JSON.stringify({ mcp: { keep: { type: "local" } } }));
+      fs.mkdirSync(path.join(tmp, ".codex"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, ".codex", "config.toml"), 'model = "gpt-5"\n');
+
+      const res = connectCodingAssistants({ homeDir: tmp, platform: "darwin", mode: "thunder" });
+      assert.ok(res.some((r) => r.client === "Cursor" && r.status === "updated"));
+      assert.ok(res.some((r) => r.client === "OpenCode" && r.status === "updated"));
+      assert.ok(res.some((r) => r.client === "Codex" && r.status === "updated"));
+
+      const cursorCfg = JSON.parse(fs.readFileSync(path.join(tmp, ".cursor", "mcp.json"), "utf8"));
+      assert.ok(cursorCfg.mcpServers.existing);
+      assert.ok(cursorCfg.mcpServers.riprod);
+
+      const ocCfg = JSON.parse(fs.readFileSync(path.join(tmp, ".config", "opencode", "opencode.json"), "utf8"));
+      assert.ok(ocCfg.mcp.keep);
+      assert.equal(ocCfg.mcp.riprod.type, "local");
+
+      const codexToml = fs.readFileSync(path.join(tmp, ".codex", "config.toml"), "utf8");
+      assert.ok(codexToml.includes("[mcp_servers.riprod]"));
+      assert.ok(fs.existsSync(path.join(tmp, ".agents", "skills", "riprod", "SKILL.md")));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 

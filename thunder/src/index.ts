@@ -6,3 +6,4 @@ export * from "./engine.js";
 export * from "./mcp-server.js";
 export * from "./acp-server.js";
 export * from "./setup.js";
+export * from "./connect.js";

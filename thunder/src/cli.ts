@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ThunderAcpServer } from "./acp-server.js";
+import { connectCodingAssistants } from "./connect.js";
 import { SkydiveRunner } from "./engine.js";
 import { ThunderMcpServer } from "./mcp-server.js";
 import { DexterPointerClient, GameScalingClient } from "./motor-bridge.js";
@@ -129,6 +130,17 @@ async function main(): Promise<void> {
   const { cmd, pos, flags } = parseCli(process.argv);
 
   if (cmd === "setup") return runSetupWizard();
+  if (cmd === "connect") {
+    const mode = (fStr(flags, "mode", "thunder") as "thunder" | "normal" | "both") ?? "thunder";
+    const dryRun = Boolean(flags["dry-run"]);
+    const results = connectCodingAssistants({ mode, dryRun });
+    const touched = results.filter((r) => r.status !== "skipped");
+    console.log(`=== riprod connect (${dryRun ? "dry-run" : "applied"}, mode=${mode}) ===`);
+    for (const r of touched) console.log(`  [${r.status}] ${r.client}: ${r.path}`);
+    if (touched.length === 0) console.log("  No installed coding assistants detected yet. Re-run 'riprod connect' anytime.");
+    else console.log("\nRestart your coding assistant(s) to load the 'riprod' MCP tools immediately.");
+    return;
+  }
   if (cmd === "doctor") return cmdDoctor();
   if (cmd === "mcp") {
     process.on("unhandledRejection", (r) => process.stderr.write(`[thunder-mcp] unhandledRejection: ${String(r)}\n`));
@@ -211,6 +223,7 @@ async function main(): Promise<void> {
   console.log(`riprod thunder — Cross-platform (Windows & macOS) fast async Computer Use
 
 Commands:
+  riprod connect [--mode both]   Auto-register Riprod MCP + skill in Claude, Cursor, Windsurf, OpenCode, Codex, Devin
   riprod setup                   Interactive setup wizard (pick LLM provider & MCP/ACP client config)
   riprod doctor                  Check native daemon, permissions, capture latency, and LLM config
   riprod run "<goal>" [flags]    Run standalone Thunder async loop with your own LLM

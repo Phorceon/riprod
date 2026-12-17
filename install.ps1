@@ -73,7 +73,7 @@ try {
   & npm run build
 } finally { Pop-Location }
 
-Write-Host "[4/4] Installing 'riprod' command..." -ForegroundColor Cyan
+Write-Host "[4/4] Installing 'riprod' command & connecting detected coding assistants..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $LauncherPath = Join-Path $BinDir "riprod.cmd"
 $LauncherBody = "@echo off`r`nnode `"%~dp0\..\bin\riprod.mjs`" %*`r`n"
@@ -87,17 +87,11 @@ if ($UserPath.Split(";") -notcontains $BinDir) {
   $env:PATH = "$BinDir;$env:PATH"
 }
 
-$SkillSrc = Join-Path $InstallDir "skills\riprod\SKILL.md"
-if (Test-Path $SkillSrc) {
-  foreach ($sdir in @((Join-Path $env:USERPROFILE ".agents\skills\riprod"), (Join-Path $env:USERPROFILE ".claude\skills\riprod"))) {
-    New-Item -ItemType Directory -Force -Path $sdir | Out-Null
-    Copy-Item -Path $SkillSrc -Destination (Join-Path $sdir "SKILL.md") -Force
-  }
-}
+& node (Join-Path $InstallDir "bin\riprod.mjs") connect --mode both
 
 Write-Host ""
-Write-Host "Riprod installed to $InstallDir! (Agent skill installed to ~/.agents/skills/riprod)" -ForegroundColor Green
-Write-Host "Commands: riprod setup | riprod doctor | riprod run ""..."" | riprod mcp | riprod acp | riprod normal mcp" -ForegroundColor Gray
+Write-Host "Riprod installed to $InstallDir and auto-connected to your coding assistants!" -ForegroundColor Green
+Write-Host "Commands: riprod connect | riprod setup | riprod doctor | riprod run ""..."" | riprod mcp | riprod acp" -ForegroundColor Gray
 
 if ($env:RIPROD_SKIP_SETUP -ne "1") {
   & node (Join-Path $InstallDir "bin\riprod.mjs") setup
