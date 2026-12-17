@@ -759,7 +759,7 @@ export class OpenCuaMcpServer {
     meta?: TurnMetadata,
   ): Promise<void> {
     const clampedWpm = Math.max(20, Math.min(200, Math.round(wpm)));
-    const baseMs = 60_000 / (clampedWpm * 5);
+    const msPerChar = 60_000 / (clampedWpm * 5);
     const letters = "abcdefghijklmnopqrstuvwxyz";
     const sendChar = async (ch: string) => {
       if (ch === "\n") {
@@ -772,22 +772,27 @@ export class OpenCuaMcpServer {
         await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: ch } : { text: ch }, meta);
       }
     };
+    const t0 = Date.now();
+    let idx = 0;
     for (const ch of text) {
       if (ch === "\r") continue;
       if (typoRate > 0 && /[a-zA-Z]/.test(ch) && Math.random() < typoRate) {
         let wrong = letters[Math.floor(Math.random() * letters.length)];
         if (wrong === ch.toLowerCase()) wrong = "e";
         await sendChar(wrong);
-        await new Promise((r) => setTimeout(r, 90 + Math.floor(Math.random() * 90)));
+        await new Promise((r) => setTimeout(r, 85 + Math.floor(Math.random() * 80)));
         await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "BackSpace" } : { key: "BackSpace" }, meta);
-        await new Promise((r) => setTimeout(r, 70 + Math.floor(Math.random() * 70)));
+        await new Promise((r) => setTimeout(r, 60 + Math.floor(Math.random() * 60)));
       }
       await sendChar(ch);
-      let mult = 0.65 + (Math.random() + Math.random()) * 0.35;
-      if (ch === " ") mult *= 1.25;
-      else if (ch === "." || ch === "," || ch === "!" || ch === "?" || ch === "\n") mult *= 1.8;
-      const delay = Math.max(15, Math.round(baseMs * mult) - 20);
-      await new Promise((r) => setTimeout(r, delay));
+      idx++;
+      const jitter = (Math.random() - Math.random()) * msPerChar * 0.45;
+      const pauseBias = ch === " " ? msPerChar * 0.15 : (ch === "." || ch === "," || ch === "!" || ch === "?" || ch === "\n" ? msPerChar * 0.55 : -msPerChar * 0.05);
+      const targetAt = t0 + idx * msPerChar + jitter + pauseBias;
+      const sleepMs = Math.round(targetAt - Date.now());
+      if (sleepMs > 0) {
+        await new Promise((r) => setTimeout(r, sleepMs));
+      }
     }
   }
 

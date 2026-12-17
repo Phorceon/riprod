@@ -427,9 +427,11 @@ namespace SkydiveNative
         {
             if (string.IsNullOrEmpty(text)) return;
             int clampedWpm = Math.Max(20, Math.Min(200, wpm));
-            double baseMs = 60000.0 / (clampedWpm * 5.0);
+            double msPerChar = 60000.0 / (clampedWpm * 5.0);
             var rng = new Random();
+            var sw = Stopwatch.StartNew();
             const string near = "abcdefghijklmnopqrstuvwxyz";
+            int idx = 0;
             foreach (char ch in text)
             {
                 if (ch == '\r') continue;
@@ -440,19 +442,21 @@ namespace SkydiveNative
                 {
                     char wrong = near[rng.Next(near.Length)];
                     if (wrong == char.ToLowerInvariant(ch)) wrong = 'e';
-                    SendUnicodeChar(wrong, rng.Next(25, 55));
-                    SleepChecked(rng.Next(90, 190), abortOnEscape);
-                    SendKey(0x08, false); Thread.Sleep(rng.Next(25, 45)); SendKey(0x08, true);
-                    SleepChecked(rng.Next(70, 140), abortOnEscape);
+                    SendUnicodeChar(wrong, rng.Next(20, 42));
+                    SleepChecked(rng.Next(80, 150), abortOnEscape);
+                    SendKey(0x08, false); Thread.Sleep(rng.Next(20, 38)); SendKey(0x08, true);
+                    SleepChecked(rng.Next(55, 110), abortOnEscape);
                 }
 
-                int hold = rng.Next(22, 54);
+                int maxHold = Math.Max(12, Math.Min(45, (int)(msPerChar * 0.35)));
+                int hold = rng.Next(Math.Min(18, maxHold), maxHold + 1);
                 SendUnicodeChar(ch, hold);
-                double mult = 0.65 + (rng.NextDouble() + rng.NextDouble()) * 0.35;
-                if (ch == ' ') mult *= 1.25;
-                else if (ch == '.' || ch == ',' || ch == '!' || ch == '?' || ch == '\n') mult *= 1.8;
-                int gap = Math.Max(15, (int)Math.Round(baseMs * mult) - hold);
-                SleepChecked(gap, abortOnEscape);
+                idx++;
+                double jitter = (rng.NextDouble() - rng.NextDouble()) * msPerChar * 0.45;
+                double pauseBias = ch == ' ' ? msPerChar * 0.15 : (ch == '.' || ch == ',' || ch == '!' || ch == '?' || ch == '\n' ? msPerChar * 0.55 : -msPerChar * 0.05);
+                double targetMs = idx * msPerChar + jitter + pauseBias;
+                int sleepMs = (int)Math.Round(targetMs - sw.Elapsed.TotalMilliseconds);
+                if (sleepMs > 0) SleepChecked(sleepMs, abortOnEscape);
             }
         }
 
