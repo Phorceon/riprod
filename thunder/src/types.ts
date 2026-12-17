@@ -36,7 +36,8 @@ export type Action =
   | { op: "move"; x: number; y: number }
   | { op: "drag"; from_x: number; from_y: number; to_x: number; to_y: number; steps?: number }
   | { op: "scroll"; x?: number; y?: number; notches: number }
-  | { op: "type"; text: string }
+  | { op: "type"; text: string; human?: boolean; wpm?: number; typo_rate?: number }
+  | { op: "type_human"; text: string; wpm?: number; typo_rate?: number }
   | { op: "key"; keys: string[] }
   | { op: "hold_key"; key?: string; keys?: string[]; duration_ms: number }
   | { op: "hold_mouse"; button?: "left" | "right"; duration_ms: number }

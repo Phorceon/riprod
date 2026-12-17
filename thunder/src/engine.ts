@@ -11,7 +11,8 @@ function summarizeAction(a: Action): string {
     case "move": return `move(${a.x},${a.y})`;
     case "drag": return `drag(${a.from_x},${a.from_y}->${a.to_x},${a.to_y})`;
     case "scroll": return `scroll(${a.notches})`;
-    case "type": return `type(${JSON.stringify(a.text.slice(0, 24))})`;
+    case "type": return `type(${JSON.stringify(a.text.slice(0, 24))}${a.human ? `,human@${a.wpm ?? 75}wpm` : ""})`;
+    case "type_human": return `type_human(${JSON.stringify(a.text.slice(0, 24))},${a.wpm ?? 75}wpm)`;
     case "key": return `key(${a.keys.join("+")})`;
     case "hold_key": return `hold(${(a.keys ?? [a.key ?? ""]).join("+")},${a.duration_ms}ms)`;
     case "hold_mouse": return `hold_mouse(${a.button ?? "left"},${a.duration_ms}ms)`;
@@ -45,6 +46,12 @@ function estimateBatchDurationMs(actions: Action[]): number {
         break;
       case "game3d":
         total += (a.seconds ?? 3) * 1000;
+        break;
+      case "type_human":
+        total += Math.round((a.text.length * 60000) / (Math.max(20, a.wpm ?? 75) * 5));
+        break;
+      case "type":
+        total += a.human ? Math.round((a.text.length * 60000) / (Math.max(20, a.wpm ?? 75) * 5)) : 40;
         break;
       case "click":
       case "key":

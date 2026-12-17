@@ -1,33 +1,80 @@
 # riprod
 
-Two clean-room Windows Computer Use engines in one repository:
+Fast, clean-room **Computer Use** for **Windows & macOS** — works standalone with **any LLM API** (OpenRouter, OpenAI, Ollama, Groq, Together, etc.) OR plugged straight into **any MCP / ACP client** (Claude Desktop, Cursor, OpenCode, Devin, Codex, Zed, T3 Code).
 
-- **`normal/` (`open-cua`)** — Regular Codex REA-style Windows Computer Use system: native UIA accessibility/capture/input C# helper, policy-enforcing transport & named-pipe supervisor, Sky/CUA SDK, CDP browser automation bridge, and MCP persistent JavaScript REPL server. Best for complex desktop & browser tasks where accessibility trees and frontier-model accuracy matter.
-- **`thunder/` (`thunder-cua`)** — Hardened async Skydive-style low-latency engine: 19 KB native Win32 C# daemon (`BitBlt` + GDI+ downscale, 64-bit perceptual `dHash`, scan-code WASD/Space + lossless Unicode `SendInput`, native simultaneous `jump_place`, focus checking, and physical `Escape` takeover), dual-daemon concurrent capture + incremental NDJSON SSE streaming Cortex with speculative async prefetch (`~0.5–1.4ms` inter-step gaps, `~58 actions/min`, `~$0.022/100 steps` on DeepSeek V4.1 Flash via OpenRouter `modal/fast`).
+## 1-Line Install (No Git Needed)
 
-## Quick Start (Windows, Node >= 22)
-
-### 1. Normal (`normal/`)
+### macOS (Terminal)
 ```bash
-cd normal
-npm install
-npm test        # compiles native open-cua-helper.exe, TS, and runs unit/E2E tests
-npm run doctor  # verifies Node, native helper, and Chrome/Edge
-npm run mcp     # starts the open-cua MCP server over stdio
+curl -fsSL https://raw.githubusercontent.com/Phorceon/riprod/main/install.sh | bash
 ```
-Set `OPEN_CUA_APPROVAL_MODE=auto-session` in your MCP client environment if your client does not implement MCP elicitation.
+> First time on macOS: grant **Screen Recording** and **Accessibility** permissions to your Terminal (or Claude/Cursor) in **System Settings → Privacy & Security**.
 
-### 2. Thunder (`thunder/`)
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/Phorceon/riprod/main/install.ps1 | iex
+```
+
+The installer downloads Riprod, compiles the native OS helper (`skydive-win.exe` on Windows / `riprod-mac` Swift binary on macOS), adds `riprod` to your PATH, and launches **`riprod setup`** so you can plug in your LLM or copy-paste your MCP/ACP config.
+
+---
+
+## Two Modes
+
+| Mode | Platforms | Best For | Command |
+|---|---|---|---|
+| **`thunder`** (`thunder/`) | **Windows & macOS** | Fast, cheap async visual loops (speculative prefetch, `~0.5ms` gaps, `~2¢/100 steps`), **real-time human-cadence typing**, + universal **MCP & ACP** server | `riprod run "..."`, `riprod mcp`, `riprod acp` |
+| **`normal`** (`normal/`) | **Windows** | Complex desktop & browser automation with full Windows UIA accessibility tree + Chrome/Edge CDP bridge + persistent JS REPL | `riprod normal mcp` |
+
+### Real-Time Human Typing (`type_human`)
+Instead of only instant copy-paste, Thunder supports **character-by-character real-time human typing** on both Windows and macOS with organic keystroke jitter, realistic key-hold dwell, punctuation pauses, instant `Escape` abort, and optional realistic typo + backspace correction:
+```json
+{"op": "type_human", "text": "Hello from Riprod!", "wpm": 75, "typo_rate": 0.02}
+```
+(Or pass `{"op": "type", "text": "...", "human": true, "wpm": 80}` — available via standalone CLI, MCP `thunder_exec`, and ACP!)
+
+---
+
+## Plug Into Any Client (MCP & ACP)
+
+### Any MCP Client (Claude Desktop, Cursor, OpenCode, Codex, Devin, T3 Code)
+Uses your client's own LLM — **no extra API key needed**:
+```json
+{
+  "mcpServers": {
+    "riprod-thunder": {
+      "command": "riprod",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+Exposes `thunder_windows`, `thunder_capture` (~30ms resized JPEG + `dHash`), `thunder_exec` (0..1000 normalized batch actions + `type_human`), `thunder_run`, and `thunder_release_all`.
+
+For Windows UIA + browser CDP (`normal` mode):
+```json
+{
+  "mcpServers": {
+    "riprod-normal": {
+      "command": "riprod",
+      "args": ["normal", "mcp"],
+      "env": { "OPEN_CUA_APPROVAL_MODE": "auto-session" }
+    }
+  }
+}
+```
+
+### Any ACP Host (Zed, T3 Code `acpRegistry`, custom ACP harness)
+Run Thunder itself as a native ACP stdio agent (after running `riprod setup`):
 ```bash
-cd thunder
-cp .env.example .env   # add your OpenRouter / OpenAI-compatible API key
-npm install
-npm test               # compiles native skydive-win.exe, TS, and runs tests
-npm run doctor         # verifies native daemon, capture latency, and config
-
-# Fast desktop task (pure async, no local GPU motor required)
-node dist/cli.js run "Open Calculator and compute 1337 * 42" --no-motors
-
-# Fast async Minecraft preset
-node dist/cli.js mc --window "Minecraft 1.21.11" --no-motors --reasoning low --max-cost 0.15
+riprod acp
 ```
+
+### Standalone CLI (Bring Your Own LLM)
+```bash
+riprod setup                                   # pick OpenRouter / OpenAI / Ollama / Custom
+riprod doctor                                  # verify native helper & permissions
+riprod run "Open Calculator and compute 1337 * 42" --no-motors
+riprod mc --window "Minecraft 1.21.11" --no-motors --reasoning low
+```
+Press physical **`Escape`** at any time for instant human takeover.

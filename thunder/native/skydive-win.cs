@@ -395,6 +395,22 @@ namespace SkydiveNative
             Native.SendInput(1, inp, Marshal.SizeOf(typeof(Native.INPUT)));
         }
 
+        private static void SendUnicodeChar(char ch, int holdMs = 0)
+        {
+            if (ch == '\n')
+            {
+                SendKey(0x0D, false);
+                if (holdMs > 0) Thread.Sleep(holdMs);
+                SendKey(0x0D, true);
+                return;
+            }
+            var down = new Native.INPUT[] { new Native.INPUT { type = Native.INPUT_KEYBOARD, u = new Native.InputUnion { ki = new Native.KEYBDINPUT { wScan = ch, dwFlags = Native.KEYEVENTF_UNICODE } } } };
+            var up = new Native.INPUT[] { new Native.INPUT { type = Native.INPUT_KEYBOARD, u = new Native.InputUnion { ki = new Native.KEYBDINPUT { wScan = ch, dwFlags = Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP } } } };
+            Native.SendInput(1, down, Marshal.SizeOf(typeof(Native.INPUT)));
+            if (holdMs > 0) Thread.Sleep(holdMs);
+            Native.SendInput(1, up, Marshal.SizeOf(typeof(Native.INPUT)));
+        }
+
         private static void SendUnicodeText(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
@@ -405,6 +421,39 @@ namespace SkydiveNative
                 list.Add(new Native.INPUT { type = Native.INPUT_KEYBOARD, u = new Native.InputUnion { ki = new Native.KEYBDINPUT { wScan = ch, dwFlags = Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP } } });
             }
             Native.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(Native.INPUT)));
+        }
+
+        private static void SendHumanText(string text, int wpm, double typoRate, bool abortOnEscape)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            int clampedWpm = Math.Max(20, Math.Min(200, wpm));
+            double baseMs = 60000.0 / (clampedWpm * 5.0);
+            var rng = new Random();
+            const string near = "abcdefghijklmnopqrstuvwxyz";
+            foreach (char ch in text)
+            {
+                if (ch == '\r') continue;
+                if (abortOnEscape && (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0)
+                    throw new OperationCanceledException("USER_ESCAPE_INTERRUPT");
+
+                if (typoRate > 0 && char.IsLetter(ch) && rng.NextDouble() < typoRate)
+                {
+                    char wrong = near[rng.Next(near.Length)];
+                    if (wrong == char.ToLowerInvariant(ch)) wrong = 'e';
+                    SendUnicodeChar(wrong, rng.Next(25, 55));
+                    SleepChecked(rng.Next(90, 190), abortOnEscape);
+                    SendKey(0x08, false); Thread.Sleep(rng.Next(25, 45)); SendKey(0x08, true);
+                    SleepChecked(rng.Next(70, 140), abortOnEscape);
+                }
+
+                int hold = rng.Next(22, 54);
+                SendUnicodeChar(ch, hold);
+                double mult = 0.65 + (rng.NextDouble() + rng.NextDouble()) * 0.35;
+                if (ch == ' ') mult *= 1.25;
+                else if (ch == '.' || ch == ',' || ch == '!' || ch == '?' || ch == '\n') mult *= 1.8;
+                int gap = Math.Max(15, (int)Math.Round(baseMs * mult) - hold);
+                SleepChecked(gap, abortOnEscape);
+            }
         }
 
         private static List<string> ParseKeyList(Dictionary<string, object> a)
@@ -508,8 +557,20 @@ namespace SkydiveNative
                             break;
                         }
                         case "type":
+                        case "type_human":
                         {
-                            SendUnicodeText(a.ContainsKey("text") ? Convert.ToString(a["text"]) : "");
+                            string txt = a.ContainsKey("text") ? Convert.ToString(a["text"]) : "";
+                            bool human = op == "type_human" || (a.ContainsKey("human") && Convert.ToBoolean(a["human"]));
+                            if (human)
+                            {
+                                int wpm = a.ContainsKey("wpm") ? Convert.ToInt32(a["wpm"]) : 75;
+                                double typoRate = a.ContainsKey("typo_rate") ? Convert.ToDouble(a["typo_rate"]) : 0.0;
+                                SendHumanText(txt, wpm, typoRate, abortOnEscape);
+                            }
+                            else
+                            {
+                                SendUnicodeText(txt);
+                            }
                             break;
                         }
                         case "key":

@@ -1,10 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import type { Writable } from "node:stream";
 import {
   IncrementalActionParser,
   SkydiveRunner,
   StreamingCortex,
+  ThunderAcpServer,
+  ThunderMcpServer,
   WinDaemonClient,
   dhashDistance,
   mapFrameActionToScreen,
@@ -279,6 +282,83 @@ describe("skydive-native clean-room engine", () => {
       assert.ok(reqTimes[1] < execEndStep1, `Expected step 2 prefetch (${reqTimes[1]}) before step 1 finished (${execEndStep1})`);
       assert.ok(rep.steps[1].gapMs < 80, `Expected near-zero gapMs, got ${rep.steps[1].gapMs}`);
       assert.equal(released, true);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it("ThunderMcpServer initializes, lists tools, captures frames, maps thunder_exec coords, and forwards type_human", async () => {
+    const executed: Array<Array<Record<string, unknown>>> = [];
+    const fakeDaemon = {
+      windows: async () => [{ id: 42, title: "Calculator", process: "calc", x: 100, y: 100, w: 400, h: 600, focused: true }],
+      capture: async () => sampleFrame("mcp"),
+      activate: async () => ({ id: 42, activated: true }),
+      exec: async (acts: Array<Record<string, unknown>>) => {
+        executed.push(acts);
+        return { steps: acts.map((a) => ({ op: String(a.op), ok: true, ms: 4 })), elapsed_ms: 4 };
+      },
+      releaseAll: async () => ({ released: true }),
+      close: async () => {},
+    } as unknown as WinDaemonClient;
+
+    const mcp = new ThunderMcpServer({ daemon: fakeDaemon });
+    const init = (await mcp.dispatch("initialize", {})) as Record<string, unknown>;
+    assert.equal(init.protocolVersion, "2025-06-18");
+    const list = (await mcp.dispatch("tools/list", {})) as { tools: Array<{ name: string }> };
+    assert.ok(list.tools.some((t) => t.name === "thunder_capture"));
+    assert.ok(list.tools.some((t) => t.name === "thunder_exec"));
+
+    const cap = (await mcp.dispatch("tools/call", { name: "thunder_capture", arguments: {} })) as { content: Array<{ type: string }>; isError: boolean };
+    assert.equal(cap.isError, false);
+    assert.equal(cap.content.length, 2);
+    assert.equal(cap.content[1].type, "image");
+
+    const ex = (await mcp.dispatch("tools/call", {
+      name: "thunder_exec",
+      arguments: { actions: [{ op: "click", x: 500, y: 500 }, { op: "type_human", text: "hi", wpm: 80 }] },
+    })) as { isError: boolean };
+    assert.equal(ex.isError, false);
+    assert.equal(executed.length, 1);
+    assert.equal(executed[0][0].x, 500 + Math.round(0.5 * 855));
+    assert.equal(executed[0][1].op, "type_human");
+    assert.equal(executed[0][1].wpm, 80);
+  });
+
+  it("ThunderAcpServer handles initialize, session/new, and session/prompt streaming updates", async () => {
+    const srv = http.createServer(async (_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"t":"all set"}\n{"op":"done","summary":"finished"}\n' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, cost: 0.0001 } })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const port = (srv.address() as { port: number }).port;
+
+    const fakeDaemon = {
+      activate: async () => ({ id: 1, activated: true }),
+      capture: async () => ({ ...sampleFrame("acp"), focused: true }),
+      exec: async () => ({ steps: [], elapsed_ms: 0 }),
+      releaseAll: async () => ({ released: true }),
+      close: async () => {},
+    } as unknown as WinDaemonClient;
+
+    const chunks: string[] = [];
+    const fakeOut = { write: (s: string) => { chunks.push(s); return true; } } as unknown as Writable;
+
+    try {
+      const acp = new ThunderAcpServer({
+        cortexConfig: { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "k", model: "m" },
+        daemon: fakeDaemon,
+        output: fakeOut,
+      });
+      const init = (await acp.dispatch("initialize", {})) as { protocolVersion: number };
+      assert.equal(init.protocolVersion, 1);
+      const sess = (await acp.dispatch("session/new", { cwd: "." })) as { sessionId: string };
+      assert.ok(sess.sessionId.startsWith("thunder-"));
+      const res = (await acp.dispatch("session/prompt", { sessionId: sess.sessionId, prompt: [{ type: "text", text: "Check screen" }] })) as { stopReason: string };
+      assert.equal(res.stopReason, "end_turn");
+      assert.ok(chunks.some((c) => c.includes("session/update") && c.includes("finished")));
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
     }

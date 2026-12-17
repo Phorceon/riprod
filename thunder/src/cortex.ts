@@ -44,7 +44,7 @@ function buildSystemPrompt(preset: Preset, enableMotors = true): string {
     '{"op":"move","x":500,"y":500}',
     '{"op":"drag","from_x":100,"from_y":200,"to_x":750,"to_y":200,"steps":12}',
     '{"op":"scroll","x":500,"y":500,"notches":-3}',
-    '{"op":"type","text":"hello"}',
+    '{"op":"type","text":"hello"} or {"op":"type_human","text":"hello world","wpm":75} (real-time human cadence typing with optional typo_rate)',
     '{"op":"key","keys":["ctrl","a"]}',
     '{"op":"hold_key","keys":["w","space"],"duration_ms":800}',
     '{"op":"hold_mouse","button":"left","duration_ms":1000}',
@@ -227,6 +227,7 @@ export class StreamingCortex {
     const url = normalizeEndpoint(this.cfg.baseUrl);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`;
+    const isOpenAiOfficial = this.cfg.baseUrl.includes("api.openai.com");
     let forceNoReasoning = false;
 
     let lastErr: unknown;
@@ -241,7 +242,13 @@ export class StreamingCortex {
       };
       if (this.cfg.provider) payload.provider = this.cfg.provider;
       const effort = forceNoReasoning ? "none" : this.cfg.reasoningEffort;
-      if (effort) payload.reasoning = { effort };
+      if (effort) {
+        if (isOpenAiOfficial) {
+          if (effort !== "none") payload.reasoning_effort = effort;
+        } else {
+          payload.reasoning = { effort };
+        }
+      }
       const body = JSON.stringify(payload);
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(new Error(`Cortex timeout after ${this.cfg.timeoutMs}ms`)), this.cfg.timeoutMs);

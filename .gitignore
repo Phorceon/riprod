@@ -4,7 +4,8 @@
 node_modules/
 dist/
 dist-tests/
-bin/
+normal/bin/
+thunder/bin/
 runs/
 *.exe
 *.pdb

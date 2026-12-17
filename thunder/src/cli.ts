@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { ThunderAcpServer } from "./acp-server.js";
 import { SkydiveRunner } from "./engine.js";
+import { ThunderMcpServer } from "./mcp-server.js";
 import { DexterPointerClient, GameScalingClient } from "./motor-bridge.js";
+import { runSetupWizard } from "./setup.js";
 import type { CortexConfig, Preset, StepRecord } from "./types.js";
 import { SKYDIVE_NATIVE_ROOT, WinDaemonClient, defaultWinDaemonPath } from "./win-bridge.js";
 
@@ -22,7 +25,7 @@ function loadEnvFile(filePath: string): void {
 
 function loadConfigEnv(): void {
   loadEnvFile(path.join(SKYDIVE_NATIVE_ROOT, ".env"));
-  loadEnvFile(path.resolve(SKYDIVE_NATIVE_ROOT, "..", "open-skydive", ".env"));
+  loadEnvFile(path.resolve(SKYDIVE_NATIVE_ROOT, "..", ".env"));
 }
 
 function parseCli(argv: string[]) {
@@ -52,12 +55,17 @@ const fNum = (f: Record<string, string | boolean>, k: string, fb: number) => {
 };
 
 function buildCortex(flags: Record<string, string | boolean>, preset: Preset): CortexConfig {
-  const baseUrl = fStr(flags, "base-url", process.env.SKYDIVE_BASE_URL ?? "https://openrouter.ai/api/v1")!;
-  const apiKey = fStr(flags, "api-key", process.env.SKYDIVE_API_KEY ?? process.env.OPENROUTER_API_KEY) ?? "";
-  const model = fStr(flags, "model", process.env.SKYDIVE_MODEL ?? "deepseek/deepseek-v4.1-flash-1214")!;
-  const provOnly = fStr(flags, "provider-only", process.env.SKYDIVE_PROVIDER_ONLY ?? "modal/fast");
+  const baseUrl = fStr(flags, "base-url", process.env.SKYDIVE_BASE_URL ?? process.env.OPENAI_BASE_URL ?? "https://openrouter.ai/api/v1")!;
+  const apiKey = fStr(flags, "api-key", process.env.SKYDIVE_API_KEY ?? process.env.OPENROUTER_API_KEY ?? process.env.OPENAI_API_KEY) ?? "";
+  const model = fStr(flags, "model", process.env.SKYDIVE_MODEL ?? process.env.OPENAI_MODEL ?? "deepseek/deepseek-v4.1-flash-1214")!;
+  const isOpenRouter = baseUrl.includes("openrouter.ai");
+  const provOnly = fStr(flags, "provider-only", process.env.SKYDIVE_PROVIDER_ONLY ?? (isOpenRouter ? "modal/fast" : undefined));
   const allowFb = fStr(flags, "allow-fallbacks", process.env.SKYDIVE_ALLOW_FALLBACKS ?? "false")?.toLowerCase() === "true";
-  const effort = fStr(flags, "reasoning", process.env.SKYDIVE_REASONING_EFFORT ?? (preset === "minecraft" ? "none" : "low")) as CortexConfig["reasoningEffort"];
+  const effort = fStr(
+    flags,
+    "reasoning",
+    process.env.SKYDIVE_REASONING_EFFORT ?? (isOpenRouter ? (preset === "minecraft" ? "none" : "low") : undefined),
+  ) as CortexConfig["reasoningEffort"];
   return {
     baseUrl,
     apiKey,
@@ -72,7 +80,7 @@ function buildCortex(flags: Record<string, string | boolean>, preset: Preset): C
 
 function formatStep(s: StepRecord): string {
   const m = s.metrics;
-  const ops = s.actions.map((a) => a.op).join("→");
+  const ops = s.actions.map((a) => a.op).join("->");
   const pf = s.prefetched ? " [ASYNC]" : "";
   return `[step ${s.step}]${pf} ${s.totalStepMs}ms | gap=${s.gapMs}ms cap=${s.captureMs}ms dH=${s.dhashDistance} | ttft=${m.ttftMs}ms ttfa=${m.ttfaMs}ms (${m.tps} tok/s | in=${m.promptTokens} cache=${m.cachedTokens} out=${m.outputTokens} $${m.costUsd.toFixed(5)}) | exec=${s.execMs}ms | "${s.thought ?? ""}" [${ops}]`;
 }
@@ -81,21 +89,27 @@ async function cmdDoctor(): Promise<void> {
   const exe = defaultWinDaemonPath();
   const gs = new GameScalingClient();
   const dx = new DexterPointerClient();
-  console.log("=== skydive-native doctor ===");
+  console.log("=== riprod thunder doctor ===");
+  console.log(`Platform:   ${process.platform} (${process.arch})`);
   console.log(`Root:       ${SKYDIVE_NATIVE_ROOT}`);
-  console.log(`Win daemon: ${fs.existsSync(exe) ? "OK" : "MISSING"} (${exe})`);
-  console.log(`GameScaling 3D: ${gs.isAvailable() ? "READY (THUSI-Lab/GameScaling-0.8B-S3 on cuda:0)" : "UNAVAILABLE"}`);
-  console.log(`Dexter 2D:      ${dx.isAvailable() ? "READY (SteelmanLabs/Dexter-1-0.8B ws://127.0.0.1:8765/ws)" : "UNAVAILABLE"}`);
-  console.log(`Model:      ${process.env.SKYDIVE_MODEL ?? "deepseek/deepseek-v4.1-flash-1214"} @ ${process.env.SKYDIVE_PROVIDER_ONLY ?? "modal/fast"}`);
-  console.log(`API key:    ${process.env.SKYDIVE_API_KEY || process.env.OPENROUTER_API_KEY ? "CONFIGURED" : "MISSING"}`);
+  console.log(`Native bin: ${fs.existsSync(exe) ? "OK" : "MISSING"} (${exe})`);
+  console.log(`Model:      ${process.env.SKYDIVE_MODEL ?? "deepseek/deepseek-v4.1-flash-1214"} @ ${process.env.SKYDIVE_BASE_URL ?? "https://openrouter.ai/api/v1"}`);
+  console.log(`API key:    ${process.env.SKYDIVE_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY ? "CONFIGURED" : "NOT SET (run 'riprod setup' or use via MCP/ACP)"}`);
+  if (process.platform === "win32") {
+    console.log(`Opt motors: GameScaling=${gs.isAvailable() ? "READY" : "off"} | Dexter=${dx.isAvailable() ? "READY" : "off"}`);
+  }
   if (fs.existsSync(exe)) {
     const d = new WinDaemonClient(exe);
     try {
       const p = await d.ping();
       const wins = await d.windows();
-      const f = await d.capture({ maxSide: 512, quality: 72 });
-      console.log(`Daemon PID: ${p.pid} | Windows: ${wins.length}`);
-      console.log(`Capture:    ${f.width}x${f.height} JPEG ${f.bytesLen}B in ${f.captureMs}ms (dHash=${f.dhash})`);
+      console.log(`Daemon PID: ${p.pid} | Visible windows: ${wins.length}`);
+      try {
+        const f = await d.capture({ maxSide: 512, quality: 72 });
+        console.log(`Capture:    OK (${f.width}x${f.height} JPEG ${f.bytesLen}B in ${f.captureMs}ms, dHash=${f.dhash})`);
+      } catch (err) {
+        console.log(`Capture:    WARN (${err instanceof Error ? err.message : String(err)})`);
+      }
     } finally {
       await d.close();
     }
@@ -105,18 +119,42 @@ async function cmdDoctor(): Promise<void> {
 function cmdCompare(aPath: string, bPath: string): void {
   const base = JSON.parse(fs.readFileSync(aPath, "utf8")) as Record<string, unknown>;
   const sky = JSON.parse(fs.readFileSync(bPath, "utf8")) as Record<string, unknown>;
-  console.log("=== BASELINE (OpenCode) vs SKYDIVE-NATIVE ===");
+  console.log("=== BASELINE vs THUNDER ===");
   console.log(`Baseline: ${String(base.elapsedSec)}s | ${String(base.toolCalls)} tool calls | ${String(base.avgSecPerToolCall)}s/call | ${String(base.toolCallsPerMin)} calls/min | errors=${String(base.errors)}`);
-  console.log(`Skydive:  ${String(sky.elapsedSec)}s | ${String(sky.stepCount)} steps (${String(sky.totalActions)} actions) | avgStep=${String(sky.avgStepMs)}ms | avgTTFA=${String(sky.avgTtfaMs)}ms | ${String(sky.actionsPerMin)} actions/min | cost=$${Number(sky.totalCostUsd ?? 0).toFixed(5)}`);
+  console.log(`Thunder:  ${String(sky.elapsedSec)}s | ${String(sky.stepCount)} steps (${String(sky.totalActions)} actions) | avgStep=${String(sky.avgStepMs)}ms | avgTTFA=${String(sky.avgTtfaMs)}ms | ${String(sky.actionsPerMin)} actions/min | cost=$${Number(sky.totalCostUsd ?? 0).toFixed(5)}`);
 }
 
 async function main(): Promise<void> {
   loadConfigEnv();
   const { cmd, pos, flags } = parseCli(process.argv);
+
+  if (cmd === "setup") return runSetupWizard();
   if (cmd === "doctor") return cmdDoctor();
+  if (cmd === "mcp") {
+    process.on("unhandledRejection", (r) => process.stderr.write(`[thunder-mcp] unhandledRejection: ${String(r)}\n`));
+    const cortexConfig = buildCortex(flags, "desktop");
+    const server = new ThunderMcpServer({ cortexConfig });
+    const stop = () => void server.close().then(() => process.exit(0));
+    process.stdin.once("end", stop);
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    server.start();
+    return;
+  }
+  if (cmd === "acp") {
+    process.on("unhandledRejection", (r) => process.stderr.write(`[thunder-acp] unhandledRejection: ${String(r)}\n`));
+    const cortexConfig = buildCortex(flags, "desktop");
+    const server = new ThunderAcpServer({ cortexConfig });
+    const stop = () => { server.close(); process.exit(0); };
+    process.stdin.once("end", stop);
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    server.start();
+    return;
+  }
   if (cmd === "compare") {
     if (pos.length < 2) {
-      console.error("Usage: skydive compare <baseline.json> <skydive-run.json>");
+      console.error("Usage: riprod compare <baseline.json> <thunder-run.json>");
       process.exitCode = 1;
       return;
     }
@@ -128,13 +166,14 @@ async function main(): Promise<void> {
     const preset: Preset = isMc ? "minecraft" : ((fStr(flags, "preset", "desktop") as Preset) ?? "desktop");
     const goal = pos.join(" ").trim() || (isMc ? "Unpause, gather wood and cobblestone, craft Stone Age tools, and stay alive." : "");
     if (!goal) {
-      console.error('Usage: skydive run "<goal>" [--window ...] | skydive mc ["<goal>"]');
+      console.error('Usage: riprod run "<goal>" [--window ...] | riprod mc ["<goal>"]');
       process.exitCode = 1;
       return;
     }
     const cortex = buildCortex(flags, preset);
-    if (!cortex.apiKey) {
-      console.error("Missing API key (SKYDIVE_API_KEY or OPENROUTER_API_KEY).");
+    const isLocal = cortex.baseUrl.includes("127.0.0.1") || cortex.baseUrl.includes("localhost");
+    if (!cortex.apiKey && !isLocal) {
+      console.error("Missing API key. Run 'riprod setup' first (or set SKYDIVE_API_KEY / OPENROUTER_API_KEY / OPENAI_API_KEY).");
       process.exitCode = 1;
       return;
     }
@@ -159,7 +198,7 @@ async function main(): Promise<void> {
         signal: ac.signal,
         onStep: (s) => console.log(formatStep(s)),
       });
-      console.log("\n=== SKYDIVE-NATIVE SUMMARY ===");
+      console.log("\n=== THUNDER SUMMARY ===");
       console.log(`Completed: ${rep.completed} (${rep.summary})`);
       console.log(`Steps: ${rep.stepCount} (${rep.totalActions} actions, ${rep.actionsPerMin}/min) | Avg Step: ${rep.avgStepMs}ms | Avg TTFT: ${rep.avgTtftMs}ms | Avg TTFA: ${rep.avgTtfaMs}ms | Avg Cap: ${rep.avgCaptureMs}ms`);
       console.log(`Tokens: in=${rep.totalPromptTokens} (cached=${rep.totalCachedTokens}) out=${rep.totalOutputTokens} | Cost: $${rep.totalCostUsd.toFixed(5)}`);
@@ -169,7 +208,17 @@ async function main(): Promise<void> {
     }
     return;
   }
-  console.log("Usage: skydive <doctor|run|mc|compare> [options]");
+  console.log(`riprod thunder — Cross-platform (Windows & macOS) fast async Computer Use
+
+Commands:
+  riprod setup                   Interactive setup wizard (pick LLM provider & MCP/ACP client config)
+  riprod doctor                  Check native daemon, permissions, capture latency, and LLM config
+  riprod run "<goal>" [flags]    Run standalone Thunder async loop with your own LLM
+  riprod mc ["<goal>"] [flags]   Run Thunder Minecraft preset
+  riprod mcp                     Start MCP stdio server (Claude Desktop, Cursor, OpenCode, Devin, Codex, T3 Code)
+  riprod acp                     Start ACP stdio agent server (Zed, T3 Code acpRegistry, any ACP host)
+  riprod normal mcp              Start Normal (Codex REA-style open-cua) MCP server [Windows]
+`);
 }
 
 main().catch((err) => {

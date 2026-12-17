@@ -8,6 +8,9 @@ const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SKYDIVE_NATIVE_ROOT = path.resolve(THIS_DIR, "..");
 
 export function defaultWinDaemonPath(): string {
+  if (process.platform === "darwin") {
+    return path.join(SKYDIVE_NATIVE_ROOT, "bin", "riprod-mac");
+  }
   return path.join(SKYDIVE_NATIVE_ROOT, "bin", "skydive-win.exe");
 }
 

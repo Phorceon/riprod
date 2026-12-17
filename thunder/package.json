@@ -8,12 +8,15 @@
     "thunder": "./dist/cli.js"
   },
   "scripts": {
-    "build:native": "node -e \"require('node:fs').mkdirSync('bin',{recursive:true})\" && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /optimize+ /target:exe /out:bin\\skydive-win.exe /r:System.Drawing.dll /r:System.Web.Extensions.dll native\\skydive-win.cs",
+    "build:native": "node scripts/build-native.mjs",
     "build:ts": "tsc -p tsconfig.json",
     "build": "npm run build:native && npm run build:ts",
     "test:unit": "tsc -p tsconfig.test.json && node --test dist-tests/**/*.test.js",
     "test": "npm run build && npm run test:unit",
+    "setup": "node dist/cli.js setup",
     "doctor": "node dist/cli.js doctor",
+    "mcp": "node dist/cli.js mcp",
+    "acp": "node dist/cli.js acp",
     "mc": "node dist/cli.js mc",
     "run-goal": "node dist/cli.js run",
     "compare": "node dist/cli.js compare"
