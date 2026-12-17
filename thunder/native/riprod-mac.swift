@@ -170,7 +170,7 @@ func activateWindow(_ p: [String: Any]) throws -> [String: Any] {
         throw NSError(domain: "riprod", code: 5, userInfo: [NSLocalizedDescriptionKey: "Window not found"])
     }
     if let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
-        app.activate(options: [.activateIgnoringOtherApps])
+        app.activate()
     }
     return ["id": (w["id"] as? Int) ?? 0, "activated": true]
 }
