@@ -173,6 +173,7 @@ export class OpenCuaMcpServer {
   private readonly instructions: string;
   private buffer = "";
   private listening = false;
+  private lastObserved?: { window?: Record<string, unknown>; screenshotId?: string; width: number; height: number };
   private readonly onData = (chunk: string): void => {
     this.buffer += chunk;
     for (;;) {
@@ -196,7 +197,7 @@ export class OpenCuaMcpServer {
     this.errorOutput = options.errorOutput ?? process.stderr;
     this.instructions =
       options.instructions ??
-      "Use cua_list_windows / cua_window_state / cua_desktop_screenshot / cua_action for direct Computer Use, or the js tool for persistent JavaScript execution with globals: cua, nodeRepl (including nodeRepl.emitImage), Buffer, setTimeout, clearTimeout, sleep(ms), and await importModule(specifier). Use js_reset for a fresh kernel.";
+      "FAST WORKFLOW (do NOT inspect files or write scripts): 1) Call cua_observe() once to see open windows + screenshot. 2) Call cua_act({window, actions:[...]}) — it focuses the window, maps 0..1000 normalized coords automatically, supports type_human for real-time human typing, and auto-returns the updated screenshot in 1 turn! Use js / cua_action only when you need custom scripting or CDP browser control.";
   }
 
   start(): void {
@@ -352,6 +353,43 @@ export class OpenCuaMcpServer {
     if (this.bridge.hasService("sky")) {
       tools.push(
         {
+          name: "cua_observe",
+          description:
+            "START HERE: Returns open windows + a screenshot (and optional UIA accessibility text) in ONE call. All click/move/drag x,y coords in cua_act use NORMALIZED 0..1000 coords (0,0=top-left, 1000,1000=bottom-right of the returned image).",
+          annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+          inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              window: { anyOf: [{ type: "string" }, { type: "integer" }], description: "Optional window title substring or numeric ID (omit for full desktop)." },
+              include_text: { type: "boolean", description: "Include UIA accessibility element tree (default: false for speed)." },
+            },
+          },
+        },
+        {
+          name: "cua_act",
+          description:
+            "PREFERRED ACTION TOOL: Focuses window (if given), runs an atomic batch of actions, and AUTOMATICALLY returns a fresh screenshot after executing (1 turn instead of 2!). " +
+            "All x,y coords are NORMALIZED 0..1000 of the last observed frame. " +
+            "Examples: [{\"op\":\"click\",\"x\":500,\"y\":350}, {\"op\":\"type_human\",\"text\":\"Hello!\",\"wpm\":80}] or [{\"op\":\"key\",\"keys\":[\"ctrl\",\"a\"]}, {\"op\":\"type\",\"text\":\"hi\"}]. " +
+            "Ops: click({op:'click',x,y,button?,count?}), click_element({op:'click_element',element_index}), move, drag({op:'drag',from_x,from_y,to_x,to_y}), scroll({op:'scroll',x?,y?,notches}), " +
+            "type({op:'type',text}), type_human({op:'type_human',text,wpm?,typo_rate?}), paste({op:'paste',text}), key({op:'key',keys:['ctrl','c']}), " +
+            "hold_key({op:'hold_key',key?|keys?,duration_ms}), hold_mouse({op:'hold_mouse',button?,duration_ms}), move_relative({op:'move_relative',dx,dy,steps?}), " +
+            "activate({op:'activate',window}), launch({op:'launch',app}), wait({op:'wait',ms}).",
+          annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+          inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["actions"],
+            properties: {
+              actions: { type: "array", items: { type: "object" }, minItems: 1 },
+              window: { anyOf: [{ type: "string" }, { type: "integer" }] },
+              observe_after: { type: "boolean", description: "Return fresh screenshot after actions finish (default: true)." },
+              settle_ms: { type: "integer", minimum: 0, maximum: 5000, description: "Wait ms before post-action screenshot (default: 150)." },
+            },
+          },
+        },
+        {
           name: "cua_list_windows",
           description: "List open Windows windows available for Computer Use.",
           annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -434,6 +472,21 @@ export class OpenCuaMcpServer {
         assertString(args.session_id, "session_id", 1);
         assertString(args.turn_id, "turn_id", 1);
         return;
+      case "cua_observe":
+        assertExactKeys(args, ["window", "include_text"]);
+        if (args.include_text !== undefined) {
+          assertBoolean(args.include_text, "include_text");
+        }
+        return;
+      case "cua_act":
+        assertExactKeys(args, ["actions", "window", "observe_after", "settle_ms"]);
+        if (!Array.isArray(args.actions) || args.actions.length === 0) {
+          throw new InvalidParamsError("actions must be a non-empty array");
+        }
+        if (args.observe_after !== undefined) {
+          assertBoolean(args.observe_after, "observe_after");
+        }
+        return;
       case "cua_window_state":
         assertExactKeys(args, ["window_id", "app", "include_screenshot", "include_text"]);
         if (!Number.isInteger(args.window_id) || (args.window_id as number) < 0) {
@@ -484,6 +537,10 @@ export class OpenCuaMcpServer {
         return { content: [textContent(await this.kernel.reset())], isError: false };
       case "turn_ended":
         return this.callTurnEnded(args);
+      case "cua_observe":
+        return this.callCuaObserve(args, meta);
+      case "cua_act":
+        return this.callCuaAct(args, meta);
       case "cua_list_windows":
         return this.callCuaListWindows(meta);
       case "cua_window_state":
@@ -621,6 +678,243 @@ export class OpenCuaMcpServer {
       }
       content.unshift(textContent(formatTextValue(stripLargeImageFields(screenshot ?? {}))));
       return { content, isError: false };
+    } catch (error) {
+      return this.trustedCallError(error);
+    }
+  }
+
+  private async resolveWindowHint(hint: unknown, meta?: TurnMetadata): Promise<{ list: Array<Record<string, unknown>>; target?: Record<string, unknown> }> {
+    const raw = await this.invokeSky("list_windows", undefined, meta);
+    const list = Array.isArray(raw) ? raw.filter((entry): entry is Record<string, unknown> => isRecord(entry)) : [];
+    if (hint === undefined || hint === null || hint === "") {
+      return { list };
+    }
+    if (typeof hint === "number") {
+      return { list, target: list.find((w) => w.id === hint) };
+    }
+    const needle = String(hint).trim().toLowerCase();
+    const numeric = Number(needle);
+    const target = list.find((w) =>
+      (Number.isInteger(numeric) && w.id === numeric) ||
+      String(w.title ?? "").toLowerCase().includes(needle) ||
+      String(w.processName ?? "").toLowerCase().includes(needle),
+    );
+    return { list, target };
+  }
+
+  private async callCuaObserve(args: Record<string, unknown>, meta?: TurnMetadata): Promise<Record<string, unknown>> {
+    try {
+      const includeText = args.include_text === true;
+      const { list, target } = await this.resolveWindowHint(args.window, meta);
+      const compactWins = list.slice(0, 12).map((w) => ({
+        id: w.id,
+        title: w.title,
+        processName: w.processName,
+        focused: w.focused,
+        bounds: w.bounds,
+      }));
+      if (target) {
+        const state = await this.invokeSky("get_window_state", { window: target, include_screenshot: true, include_text: includeText }, meta);
+        const shot = isRecord(state) && Array.isArray(state.screenshots) && isRecord(state.screenshots[0]) ? state.screenshots[0] : undefined;
+        const w = typeof shot?.width === "number" ? shot.width : (isRecord(target.bounds) && typeof target.bounds.width === "number" ? target.bounds.width : 1920);
+        const h = typeof shot?.height === "number" ? shot.height : (isRecord(target.bounds) && typeof target.bounds.height === "number" ? target.bounds.height : 1080);
+        this.lastObserved = { window: target, screenshotId: typeof shot?.id === "string" ? shot.id : undefined, width: w, height: h };
+        const res = this.windowStateContent(state, true);
+        const content = (res.content as Array<Record<string, unknown>>) ?? [];
+        const header = {
+          coords: "0..1000 normalized (0,0=top-left, 1000,1000=bottom-right)",
+          target: { id: target.id, title: target.title, width: w, height: h, screenshotId: this.lastObserved.screenshotId },
+          windows: compactWins,
+          ...(includeText && isRecord(state) ? { accessibility: state.accessibility } : {}),
+        };
+        content[0] = textContent(JSON.stringify(header));
+        return { content, isError: false };
+      }
+      const shot = await this.invokeSky("desktop_get_screenshot", undefined, meta);
+      const w = isRecord(shot) && typeof shot.width === "number" ? shot.width : 1920;
+      const h = isRecord(shot) && typeof shot.height === "number" ? shot.height : 1080;
+      this.lastObserved = { window: undefined, screenshotId: isRecord(shot) && typeof shot.id === "string" ? shot.id : undefined, width: w, height: h };
+      const content: Array<Record<string, unknown>> = [
+        textContent(JSON.stringify({ coords: "0..1000 normalized (0,0=top-left, 1000,1000=bottom-right)", desktop: { width: w, height: h }, windows: compactWins })),
+      ];
+      if (isRecord(shot)) {
+        const bytes = bytesFromUnknown(shot.bytes);
+        const decoded = !bytes && typeof shot.url === "string" ? imageFromDataUrl(shot.url) : undefined;
+        const imageBytes = bytes ?? decoded?.bytes;
+        if (imageBytes) {
+          content.push(imageContent(imageBytes, decoded?.mimeType ?? (typeof shot.mimeType === "string" ? shot.mimeType : "image/jpeg")));
+        }
+      }
+      return { content, isError: false };
+    } catch (error) {
+      return this.trustedCallError(error);
+    }
+  }
+
+  private async typeHumanViaSky(
+    text: string,
+    wpm: number,
+    typoRate: number,
+    win: Record<string, unknown> | undefined,
+    meta?: TurnMetadata,
+  ): Promise<void> {
+    const clampedWpm = Math.max(20, Math.min(200, Math.round(wpm)));
+    const baseMs = 60_000 / (clampedWpm * 5);
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const sendChar = async (ch: string) => {
+      if (ch === "\n") {
+        await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "Enter" } : { key: "Enter" }, meta);
+      } else {
+        await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: ch } : { text: ch }, meta);
+      }
+    };
+    for (const ch of text) {
+      if (ch === "\r") continue;
+      if (typoRate > 0 && /[a-zA-Z]/.test(ch) && Math.random() < typoRate) {
+        let wrong = letters[Math.floor(Math.random() * letters.length)];
+        if (wrong === ch.toLowerCase()) wrong = "e";
+        await sendChar(wrong);
+        await new Promise((r) => setTimeout(r, 90 + Math.floor(Math.random() * 90)));
+        await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "BackSpace" } : { key: "BackSpace" }, meta);
+        await new Promise((r) => setTimeout(r, 70 + Math.floor(Math.random() * 70)));
+      }
+      await sendChar(ch);
+      let mult = 0.65 + (Math.random() + Math.random()) * 0.35;
+      if (ch === " ") mult *= 1.25;
+      else if (ch === "." || ch === "," || ch === "!" || ch === "?" || ch === "\n") mult *= 1.8;
+      const delay = Math.max(15, Math.round(baseMs * mult) - 20);
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+
+  private async callCuaAct(args: Record<string, unknown>, meta?: TurnMetadata): Promise<Record<string, unknown>> {
+    try {
+      const actions = args.actions as Array<Record<string, unknown>>;
+      let win = this.lastObserved?.window;
+      if (args.window !== undefined) {
+        const resolved = await this.resolveWindowHint(args.window, meta);
+        if (resolved.target) {
+          win = resolved.target;
+          await this.invokeSky("activate_window", { window: win }, meta);
+        }
+      }
+      const frameW = this.lastObserved?.width ?? (win && isRecord(win.bounds) && typeof win.bounds.width === "number" ? win.bounds.width : 1920);
+      const frameH = this.lastObserved?.height ?? (win && isRecord(win.bounds) && typeof win.bounds.height === "number" ? win.bounds.height : 1080);
+      const mapX = (nx: number) => Math.round((Math.max(0, Math.min(1000, nx)) / 1000) * Math.max(1, frameW - 1));
+      const mapY = (ny: number) => Math.round((Math.max(0, Math.min(1000, ny)) / 1000) * Math.max(1, frameH - 1));
+      const sid = this.lastObserved?.screenshotId;
+      const results: Array<{ op: string; ok: boolean }> = [];
+
+      for (const item of actions) {
+        if (!isRecord(item) || typeof item.op !== "string") continue;
+        const op = item.op.trim().toLowerCase();
+        switch (op) {
+          case "launch":
+            await this.invokeSky("launch_app", { app: String(item.app ?? "") }, meta);
+            break;
+          case "activate": {
+            const res = await this.resolveWindowHint(item.window, meta);
+            if (res.target) {
+              win = res.target;
+              await this.invokeSky("activate_window", { window: win }, meta);
+            }
+            break;
+          }
+          case "click": {
+            const x = mapX(Number(item.x ?? 500));
+            const y = mapY(Number(item.y ?? 500));
+            const btn = typeof item.button === "string" ? item.button : "left";
+            const count = typeof item.count === "number" ? item.count : 1;
+            await this.invokeSky(
+              win ? "click" : "desktop_click",
+              win ? { window: win, x, y, mouse_button: btn, click_count: count, ...(sid ? { screenshotId: sid } : {}) } : { x, y, mouse_button: btn, click_count: count },
+              meta,
+            );
+            break;
+          }
+          case "click_element":
+            if (!win) throw new Error("click_element requires a target window");
+            await this.invokeSky("click_element", { window: win, element_index: Number(item.element_index), mouse_button: item.button ?? "left", click_count: item.count ?? 1 }, meta);
+            break;
+          case "move": {
+            const x = mapX(Number(item.x ?? 500));
+            const y = mapY(Number(item.y ?? 500));
+            await this.invokeSky(win ? "move" : "desktop_move", win ? { window: win, x, y, ...(sid ? { screenshotId: sid } : {}) } : { x, y }, meta);
+            break;
+          }
+          case "drag": {
+            const fx = mapX(Number(item.from_x ?? 0)), fy = mapY(Number(item.from_y ?? 0));
+            const tx = mapX(Number(item.to_x ?? 0)), ty = mapY(Number(item.to_y ?? 0));
+            await this.invokeSky(
+              win ? "drag" : "desktop_drag",
+              win ? { window: win, from_x: fx, from_y: fy, to_x: tx, to_y: ty, ...(sid ? { screenshotId: sid } : {}) } : { path: [{ x: fx, y: fy }, { x: tx, y: ty }] },
+              meta,
+            );
+            break;
+          }
+          case "scroll": {
+            const x = mapX(Number(item.x ?? 500));
+            const y = mapY(Number(item.y ?? 500));
+            const notches = Number(item.notches ?? -3);
+            await this.invokeSky(
+              win ? "scroll" : "desktop_scroll",
+              win ? { window: win, x, y, scrollY: notches, ...(sid ? { screenshotId: sid } : {}) } : { x, y, notches },
+              meta,
+            );
+            break;
+          }
+          case "type":
+          case "type_human": {
+            const txt = String(item.text ?? "");
+            const human = op === "type_human" || item.human === true;
+            if (human) {
+              await this.typeHumanViaSky(txt, Number(item.wpm ?? 75), Number(item.typo_rate ?? 0), win, meta);
+            } else {
+              await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: txt } : { text: txt }, meta);
+            }
+            break;
+          }
+          case "paste":
+            await this.invokeSky(win ? "paste" : "desktop_paste", win ? { window: win, text: String(item.text ?? "") } : { text: String(item.text ?? "") }, meta);
+            break;
+          case "key":
+          case "press_key": {
+            const keyStr = Array.isArray(item.keys) ? item.keys.map(String).join("+") : String(item.key ?? "");
+            await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: keyStr } : { key: keyStr }, meta);
+            break;
+          }
+          case "hold_key":
+            if (!win) throw new Error("hold_key requires a target window");
+            await this.invokeSky("hold_key", { window: win, key: item.key, keys: item.keys, duration_ms: Number(item.duration_ms ?? 500) }, meta);
+            break;
+          case "hold_mouse":
+            if (!win) throw new Error("hold_mouse requires a target window");
+            await this.invokeSky("hold_mouse", { window: win, mouse_button: item.button ?? "left", duration_ms: Number(item.duration_ms ?? 500) }, meta);
+            break;
+          case "move_relative":
+            if (!win) throw new Error("move_relative requires a target window");
+            await this.invokeSky("move_relative", { window: win, dx: Number(item.dx ?? 0), dy: Number(item.dy ?? 0), steps: Number(item.steps ?? 8) }, meta);
+            break;
+          case "wait":
+            await new Promise((r) => setTimeout(r, Math.max(10, Math.min(10_000, Number(item.ms ?? 250)))));
+            break;
+          default:
+            throw new Error(`Unsupported cua_act op: ${op}`);
+        }
+        results.push({ op, ok: true });
+      }
+
+      if (args.observe_after === false) {
+        return { content: [textContent(JSON.stringify({ steps: results }))], isError: false };
+      }
+      const settleMs = typeof args.settle_ms === "number" ? args.settle_ms : 150;
+      if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+      const obs = await this.callCuaObserve({ window: win ? win.id : args.window, include_text: false }, meta);
+      const content = (obs.content as Array<Record<string, unknown>>) ?? [];
+      if (content[0] && typeof content[0].text === "string") {
+        content[0].text = JSON.stringify({ steps: results, observed: JSON.parse(content[0].text) });
+      }
+      return { content, isError: Boolean(obs.isError) };
     } catch (error) {
       return this.trustedCallError(error);
     }

@@ -114,7 +114,7 @@ test("MCP initialize negotiates 2025-06-18 and lists exact core plus CUA tools",
 
     const listed = await h.request("tools/list");
     const tools = new Map<string, any>(listed.tools.map((tool: any) => [tool.name, tool]));
-    for (const name of ["js", "js_add_node_module_dir", "js_reset", "turn_ended", "cua_list_windows", "cua_window_state", "cua_desktop_screenshot", "cua_action"]) {
+    for (const name of ["js", "js_add_node_module_dir", "js_reset", "turn_ended", "cua_observe", "cua_act", "cua_list_windows", "cua_window_state", "cua_desktop_screenshot", "cua_action"]) {
       assert.ok(tools.has(name), `${name} is exposed`);
     }
 
@@ -455,4 +455,29 @@ test("trusted bridge validates envelopes and returns structured service errors",
     assert.fail("coded service failures must not succeed");
   }
   assert.equal(response.error.code, "POLICY_DENIED");
+});
+
+test("cua_observe and cua_act run 1-turn observe+act batches with normalized coords and type_human", async () => {
+  const h = createHarness();
+  try {
+    const obs = await h.callTool("cua_observe", { window: "Demo" });
+    assert.equal(obs.isError, false);
+    assert.equal(obs.content[1].type, "image");
+    assert.ok(obs.content[0].text.includes("0..1000 normalized"));
+
+    const acted = await h.callTool("cua_act", {
+      window: "Demo",
+      settle_ms: 0,
+      actions: [
+        { op: "click", x: 500, y: 500 },
+        { op: "type_human", text: "hi", wpm: 200 },
+      ],
+    });
+    assert.equal(acted.isError, false);
+    assert.equal(acted.content[1].type, "image");
+    assert.ok(h.skyCalls.some((c: any) => c.request.method === "click"));
+    assert.ok(h.skyCalls.filter((c: any) => c.request.method === "type_text").length >= 2);
+  } finally {
+    h.close();
+  }
 });
