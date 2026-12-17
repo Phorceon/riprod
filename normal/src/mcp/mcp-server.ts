@@ -759,8 +759,19 @@ export class OpenCuaMcpServer {
     meta?: TurnMetadata,
   ): Promise<void> {
     const clampedWpm = Math.max(20, Math.min(200, Math.round(wpm)));
-    const msPerChar = 60_000 / (clampedWpm * 5);
-    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const baseMs = 60_000 / (clampedWpm * 5);
+    const qwerty: Record<string, string> = {
+      a: "qwsz", b: "vghn", c: "xdfv", d: "erfcxs", e: "wsdr", f: "rtgvcd", g: "tyhbvf",
+      h: "yujnbg", i: "ujko", j: "uikmnh", k: "iolmj", l: "opk", m: "njk", n: "bhjm",
+      o: "iklp", p: "ol", q: "wa", r: "edft", s: "wedxza", t: "rfgy", u: "yhji",
+      v: "cfgb", w: "qase", x: "zsdc", y: "tghu", z: "asx",
+    };
+    const neighborKey = (ch: string) => {
+      const pool = qwerty[ch.toLowerCase()] ?? "etaoin";
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      return ch === ch.toUpperCase() && ch !== ch.toLowerCase() ? pick.toUpperCase() : pick;
+    };
+    const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
     const sendChar = async (ch: string) => {
       if (ch === "\n") {
         await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "Enter" } : { key: "Enter" }, meta);
@@ -772,27 +783,45 @@ export class OpenCuaMcpServer {
         await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: ch } : { text: ch }, meta);
       }
     };
-    const t0 = Date.now();
-    let idx = 0;
-    for (const ch of text) {
-      if (ch === "\r") continue;
+
+    const chars = Array.from(text.replace(/\r/g, ""));
+    let burstMult = 1.0;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      if (i % 7 === 0) burstMult = 0.78 + Math.random() * 0.44;
+
       if (typoRate > 0 && /[a-zA-Z]/.test(ch) && Math.random() < typoRate) {
-        let wrong = letters[Math.floor(Math.random() * letters.length)];
-        if (wrong === ch.toLowerCase()) wrong = "e";
-        await sendChar(wrong);
-        await new Promise((r) => setTimeout(r, 85 + Math.floor(Math.random() * 80)));
-        await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "BackSpace" } : { key: "BackSpace" }, meta);
-        await new Promise((r) => setTimeout(r, 60 + Math.floor(Math.random() * 60)));
+        const overshoot = Math.min(chars.length - i - 1, Math.random() < 0.45 ? 0 : (Math.random() < 0.7 ? 1 : 2));
+        await sendChar(neighborKey(ch));
+        await sleep(Math.round(baseMs * (0.7 + Math.random() * 0.5)));
+        for (let k = 1; k <= overshoot; k++) {
+          await sendChar(chars[i + k]);
+          await sleep(Math.round(baseMs * (0.65 + Math.random() * 0.5)));
+        }
+        await sleep(160 + Math.floor(Math.random() * 260));
+        for (let b = 0; b <= overshoot; b++) {
+          await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "BackSpace" } : { key: "BackSpace" }, meta);
+          await sleep(55 + Math.floor(Math.random() * 75));
+        }
+        await sleep(90 + Math.floor(Math.random() * 140));
       }
+
+      const sendStart = Date.now();
       await sendChar(ch);
-      idx++;
-      const jitter = (Math.random() - Math.random()) * msPerChar * 0.45;
-      const pauseBias = ch === " " ? msPerChar * 0.15 : (ch === "." || ch === "," || ch === "!" || ch === "?" || ch === "\n" ? msPerChar * 0.55 : -msPerChar * 0.05);
-      const targetAt = t0 + idx * msPerChar + jitter + pauseBias;
-      const sleepMs = Math.round(targetAt - Date.now());
-      if (sleepMs > 0) {
-        await new Promise((r) => setTimeout(r, sleepMs));
+      const sendElapsed = Date.now() - sendStart;
+
+      let targetGap = baseMs * burstMult * (0.65 + (Math.random() + Math.random()) * 0.35);
+      const next = chars[i + 1];
+      if ((ch === "." || ch === "!" || ch === "?") && (next === " " || next === "\n" || next === undefined)) {
+        targetGap += Math.random() < 0.25 ? (2200 + Math.random() * 2200) : (550 + Math.random() * 1500);
+      } else if (ch === "," || ch === ";" || ch === ":") {
+        targetGap += 180 + Math.random() * 360;
+      } else if (ch === "\n") {
+        targetGap += next === "\n" ? (150 + Math.random() * 250) : (1400 + Math.random() * 2400);
+      } else if (ch === " " && Math.random() < 0.05) {
+        targetGap += 450 + Math.random() * 900;
       }
+      await sleep(Math.round(targetGap - sendElapsed));
     }
   }
 
@@ -877,7 +906,8 @@ export class OpenCuaMcpServer {
             const txt = String(item.text ?? "");
             const human = op === "type_human" || item.human === true;
             if (human) {
-              await this.typeHumanViaSky(txt, Number(item.wpm ?? 75), Number(item.typo_rate ?? 0), win, meta);
+              const typoRate = item.typo_rate !== undefined ? Number(item.typo_rate) : 0.035;
+              await this.typeHumanViaSky(txt, Number(item.wpm ?? 75), typoRate, win, meta);
             } else {
               await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: txt } : { text: txt }, meta);
             }

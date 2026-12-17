@@ -315,57 +315,76 @@ func execBatch(_ p: [String: Any]) throws -> [String: Any] {
                 ev.post(tap: .cghidEventTap)
             }
         case "type", "type_human":
-            let text = (a["text"] as? String) ?? ""
+            let text = ((a["text"] as? String) ?? "").replacingOccurrences(of: "\r", with: "")
             let human = op == "type_human" || ((a["human"] as? Bool) ?? false)
             let wpm = max(20, min(200, (a["wpm"] as? NSNumber)?.intValue ?? 75))
-            let typoRate = max(0.0, min(0.25, (a["typo_rate"] as? NSNumber)?.doubleValue ?? 0.0))
-            let msPerChar = 60000.0 / Double(wpm * 5)
-            let letters = Array("abcdefghijklmnopqrstuvwxyz")
-            let tStart = Date()
-            var charIdx = 0
-            for ch in text {
-                if ch == "\r" { continue }
+            let typoRate = max(0.0, min(0.25, (a["typo_rate"] as? NSNumber)?.doubleValue ?? 0.035))
+            let baseMs = 60000.0 / Double(wpm * 5)
+            let qwerty: [Character: String] = [
+                "a": "qwsz", "b": "vghn", "c": "xdfv", "d": "erfcxs", "e": "wsdr", "f": "rtgvcd", "g": "tyhbvf",
+                "h": "yujnbg", "i": "ujko", "j": "uikmnh", "k": "iolmj", "l": "opk", "m": "njk", "n": "bhjm",
+                "o": "iklp", "p": "ol", "q": "wa", "r": "edft", "s": "wedxza", "t": "rfgy", "u": "yhji",
+                "v": "cfgb", "w": "qase", "x": "zsdc", "y": "tghu", "z": "asx"
+            ]
+            func sendOne(_ c: Character, _ holdUs: UInt32) {
+                if c == "\n" {
+                    postKey(36, down: true)
+                    if holdUs > 0 { usleep(holdUs) }
+                    postKey(36, down: false)
+                } else {
+                    for scalar in String(c).utf16 {
+                        var u = scalar
+                        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) { down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); down.post(tap: .cghidEventTap) }
+                        if holdUs > 0 { usleep(holdUs) }
+                        if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) { up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); up.post(tap: .cghidEventTap) }
+                    }
+                }
+            }
+            let chars = Array(text)
+            var burstMult = 1.0
+            for i in 0..<chars.count {
+                let ch = chars[i]
+                if i % 7 == 0 { burstMult = Double.random(in: 0.78...1.22) }
                 if human && abortOnEsc && CGEventSource.keyState(.combinedSessionState, key: 53) {
                     throw NSError(domain: "riprod", code: 99, userInfo: [NSLocalizedDescriptionKey: "USER_ESCAPE_INTERRUPT"])
                 }
                 if human && typoRate > 0 && ch.isLetter && Double.random(in: 0..<1) < typoRate {
-                    let wrong = letters.randomElement() ?? "e"
-                    for s in String(wrong).utf16 {
-                        var u = s
-                        if let d = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) { d.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); d.post(tap: .cghidEventTap) }
-                        usleep(UInt32.random(in: 20_000...40_000))
-                        if let uEv = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) { uEv.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); uEv.post(tap: .cghidEventTap) }
-                    }
-                    try sleepChecked(Int.random(in: 80...150), abortOnEscape: abortOnEsc)
-                    postKey(51, down: true); usleep(25_000); postKey(51, down: false)
-                    try sleepChecked(Int.random(in: 55...110), abortOnEscape: abortOnEsc)
-                }
-                let maxHoldUs = UInt32(max(12_000, min(42_000, Int(msPerChar * 350.0))))
-                if ch == "\n" {
-                    postKey(36, down: true)
-                    if human { usleep(UInt32.random(in: min(16_000, maxHoldUs)...maxHoldUs)) }
-                    postKey(36, down: false)
-                } else {
-                    for scalar in String(ch).utf16 {
-                        var u = scalar
-                        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
-                            down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
-                            down.post(tap: .cghidEventTap)
-                        }
-                        if human { usleep(UInt32.random(in: min(16_000, maxHoldUs)...maxHoldUs)) }
-                        if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
-                            up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
-                            up.post(tap: .cghidEventTap)
+                    let low = Character(String(ch).lowercased())
+                    let pool = Array(qwerty[low] ?? "etaoin")
+                    let wrong = pool.randomElement() ?? "e"
+                    let wrongChar: Character = ch.isUppercase ? Character(String(wrong).uppercased()) : wrong
+                    let overshoot = min(chars.count - i - 1, Double.random(in: 0..<1) < 0.45 ? 0 : (Double.random(in: 0..<1) < 0.7 ? 1 : 2))
+                    sendOne(wrongChar, UInt32.random(in: 20_000...40_000))
+                    try sleepChecked(Int(baseMs * Double.random(in: 0.7...1.2)), abortOnEscape: abortOnEsc)
+                    if overshoot > 0 {
+                        for k in 1...overshoot {
+                            sendOne(chars[i + k], UInt32.random(in: 18_000...38_000))
+                            try sleepChecked(Int(baseMs * Double.random(in: 0.65...1.15)), abortOnEscape: abortOnEsc)
                         }
                     }
+                    try sleepChecked(Int.random(in: 160...420), abortOnEscape: abortOnEsc)
+                    for _ in 0...overshoot {
+                        postKey(51, down: true); usleep(25_000); postKey(51, down: false)
+                        try sleepChecked(Int.random(in: 55...130), abortOnEscape: abortOnEsc)
+                    }
+                    try sleepChecked(Int.random(in: 90...230), abortOnEscape: abortOnEsc)
                 }
+                let tChar = Date()
+                let maxHoldUs = UInt32(max(12_000, min(42_000, Int(baseMs * 350.0))))
+                sendOne(ch, human ? UInt32.random(in: min(16_000, maxHoldUs)...maxHoldUs) : 0)
                 if human {
-                    charIdx += 1
-                    let jitter = (Double.random(in: 0...1) - Double.random(in: 0...1)) * msPerChar * 0.45
-                    let pauseBias = ch == " " ? msPerChar * 0.15 : ((ch == "." || ch == "," || ch == "!" || ch == "?" || ch == "\n") ? msPerChar * 0.55 : -msPerChar * 0.05)
-                    let targetMs = Double(charIdx) * msPerChar + jitter + pauseBias
-                    let elapsedMs = Date().timeIntervalSince(tStart) * 1000.0
-                    let sleepMs = Int(round(targetMs - elapsedMs))
+                    var targetGap = baseMs * burstMult * (0.65 + (Double.random(in: 0...1) + Double.random(in: 0...1)) * 0.35)
+                    let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+                    if (ch == "." || ch == "!" || ch == "?") && (next == " " || next == "\n" || next == nil) {
+                        targetGap += Double.random(in: 0..<1) < 0.25 ? Double.random(in: 2200...4400) : Double.random(in: 550...2050)
+                    } else if ch == "," || ch == ";" || ch == ":" {
+                        targetGap += Double.random(in: 180...540)
+                    } else if ch == "\n" {
+                        targetGap += next == "\n" ? Double.random(in: 150...400) : Double.random(in: 1400...3800)
+                    } else if ch == " " && Double.random(in: 0..<1) < 0.05 {
+                        targetGap += Double.random(in: 450...1350)
+                    }
+                    let sleepMs = Int(round(targetGap - Date().timeIntervalSince(tChar) * 1000.0))
                     if sleepMs > 0 { try sleepChecked(sleepMs, abortOnEscape: abortOnEsc) }
                 } else {
                     usleep(4_000)

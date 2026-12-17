@@ -423,39 +423,70 @@ namespace SkydiveNative
             Native.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(Native.INPUT)));
         }
 
+        private static char QwertyNeighbor(char ch, Random rng)
+        {
+            string[] map = {
+                "a:qwsz","b:vghn","c:xdfv","d:erfcxs","e:wsdr","f:rtgvcd","g:tyhbvf",
+                "h:yujnbg","i:ujko","j:uikmnh","k:iolmj","l:opk","m:njk","n:bhjm",
+                "o:iklp","p:ol","q:wa","r:edft","s:wedxza","t:rfgy","u:yhji",
+                "v:cfgb","w:qase","x:zsdc","y:tghu","z:asx"
+            };
+            char lower = char.ToLowerInvariant(ch);
+            string pool = "etaoin";
+            foreach (string entry in map) { if (entry[0] == lower) { pool = entry.Substring(2); break; } }
+            char pick = pool[rng.Next(pool.Length)];
+            return char.IsUpper(ch) ? char.ToUpperInvariant(pick) : pick;
+        }
+
         private static void SendHumanText(string text, int wpm, double typoRate, bool abortOnEscape)
         {
             if (string.IsNullOrEmpty(text)) return;
             int clampedWpm = Math.Max(20, Math.Min(200, wpm));
-            double msPerChar = 60000.0 / (clampedWpm * 5.0);
+            double baseMs = 60000.0 / (clampedWpm * 5.0);
             var rng = new Random();
-            var sw = Stopwatch.StartNew();
-            const string near = "abcdefghijklmnopqrstuvwxyz";
-            int idx = 0;
-            foreach (char ch in text)
+            string clean = text.Replace("\r", "");
+            double burstMult = 1.0;
+            for (int i = 0; i < clean.Length; i++)
             {
-                if (ch == '\r') continue;
+                char ch = clean[i];
+                if (i % 7 == 0) burstMult = 0.78 + rng.NextDouble() * 0.44;
                 if (abortOnEscape && (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0)
                     throw new OperationCanceledException("USER_ESCAPE_INTERRUPT");
 
                 if (typoRate > 0 && char.IsLetter(ch) && rng.NextDouble() < typoRate)
                 {
-                    char wrong = near[rng.Next(near.Length)];
-                    if (wrong == char.ToLowerInvariant(ch)) wrong = 'e';
-                    SendUnicodeChar(wrong, rng.Next(20, 42));
-                    SleepChecked(rng.Next(80, 150), abortOnEscape);
-                    SendKey(0x08, false); Thread.Sleep(rng.Next(20, 38)); SendKey(0x08, true);
-                    SleepChecked(rng.Next(55, 110), abortOnEscape);
+                    int overshoot = Math.Min(clean.Length - i - 1, rng.NextDouble() < 0.45 ? 0 : (rng.NextDouble() < 0.7 ? 1 : 2));
+                    SendUnicodeChar(QwertyNeighbor(ch, rng), rng.Next(20, 42));
+                    SleepChecked((int)(baseMs * (0.7 + rng.NextDouble() * 0.5)), abortOnEscape);
+                    for (int k = 1; k <= overshoot; k++)
+                    {
+                        SendUnicodeChar(clean[i + k], rng.Next(18, 38));
+                        SleepChecked((int)(baseMs * (0.65 + rng.NextDouble() * 0.5)), abortOnEscape);
+                    }
+                    SleepChecked(rng.Next(160, 420), abortOnEscape);
+                    for (int b = 0; b <= overshoot; b++)
+                    {
+                        SendKey(0x08, false); Thread.Sleep(rng.Next(20, 38)); SendKey(0x08, true);
+                        SleepChecked(rng.Next(55, 130), abortOnEscape);
+                    }
+                    SleepChecked(rng.Next(90, 230), abortOnEscape);
                 }
 
-                int maxHold = Math.Max(12, Math.Min(45, (int)(msPerChar * 0.35)));
+                var tChar = Stopwatch.StartNew();
+                int maxHold = Math.Max(12, Math.Min(45, (int)(baseMs * 0.35)));
                 int hold = rng.Next(Math.Min(18, maxHold), maxHold + 1);
                 SendUnicodeChar(ch, hold);
-                idx++;
-                double jitter = (rng.NextDouble() - rng.NextDouble()) * msPerChar * 0.45;
-                double pauseBias = ch == ' ' ? msPerChar * 0.15 : (ch == '.' || ch == ',' || ch == '!' || ch == '?' || ch == '\n' ? msPerChar * 0.55 : -msPerChar * 0.05);
-                double targetMs = idx * msPerChar + jitter + pauseBias;
-                int sleepMs = (int)Math.Round(targetMs - sw.Elapsed.TotalMilliseconds);
+                double targetGap = baseMs * burstMult * (0.65 + (rng.NextDouble() + rng.NextDouble()) * 0.35);
+                char next = i + 1 < clean.Length ? clean[i + 1] : '\0';
+                if ((ch == '.' || ch == '!' || ch == '?') && (next == ' ' || next == '\n' || next == '\0'))
+                    targetGap += rng.NextDouble() < 0.25 ? rng.Next(2200, 4400) : rng.Next(550, 2050);
+                else if (ch == ',' || ch == ';' || ch == ':')
+                    targetGap += rng.Next(180, 540);
+                else if (ch == '\n')
+                    targetGap += next == '\n' ? rng.Next(150, 400) : rng.Next(1400, 3800);
+                else if (ch == ' ' && rng.NextDouble() < 0.05)
+                    targetGap += rng.Next(450, 1350);
+                int sleepMs = (int)Math.Round(targetGap - tChar.Elapsed.TotalMilliseconds);
                 if (sleepMs > 0) SleepChecked(sleepMs, abortOnEscape);
             }
         }
@@ -568,7 +599,7 @@ namespace SkydiveNative
                             if (human)
                             {
                                 int wpm = a.ContainsKey("wpm") ? Convert.ToInt32(a["wpm"]) : 75;
-                                double typoRate = a.ContainsKey("typo_rate") ? Convert.ToDouble(a["typo_rate"]) : 0.0;
+                                double typoRate = a.ContainsKey("typo_rate") ? Convert.ToDouble(a["typo_rate"]) : 0.035;
                                 SendHumanText(txt, wpm, typoRate, abortOnEscape);
                             }
                             else
