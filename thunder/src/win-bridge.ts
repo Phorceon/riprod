@@ -204,7 +204,18 @@ export class WinDaemonClient {
   }
 
   exec(actions: Array<Record<string, unknown>>, abortOnEscape = true): Promise<{ steps: Array<{ op: string; ok: boolean; ms: number }>; elapsed_ms: number }> {
-    return this.rpc("exec", { actions, abort_on_escape: abortOnEscape }, 30_000);
+    let estMs = 0;
+    for (const a of actions) {
+      const op = String(a.op ?? "").toLowerCase();
+      if (op === "type_human" || (op === "type" && a.human)) {
+        const len = String(a.text ?? "").length;
+        const wpm = Math.max(20, Number(a.wpm ?? 75));
+        estMs += Math.round((len * 60000) / (wpm * 5) * 1.6);
+      } else if (op === "hold_key" || op === "hold_mouse" || op === "wait") {
+        estMs += Number(a.duration_ms ?? a.ms ?? 500);
+      }
+    }
+    return this.rpc("exec", { actions, abort_on_escape: abortOnEscape }, Math.max(30_000, estMs + 30_000));
   }
 
   async close(): Promise<void> {
