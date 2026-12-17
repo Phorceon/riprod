@@ -87,6 +87,6 @@ echo "Riprod installed to $INSTALL_DIR!"
 echo "Permissions reminder: System Settings -> Privacy & Security -> enable Screen Recording & Accessibility for your Terminal."
 echo "Commands: riprod setup | riprod doctor | riprod run \"...\" | riprod mcp | riprod acp"
 
-if [ "${RIPROD_SKIP_SETUP:-0}" != "1" ] && [ -r /dev/tty ]; then
+if [ "${RIPROD_SKIP_SETUP:-0}" != "1" ] && (exec </dev/tty) 2>/dev/null; then
   node "$INSTALL_DIR/bin/riprod.mjs" setup </dev/tty
 fi
