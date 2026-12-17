@@ -470,13 +470,14 @@ test("cua_observe and cua_act run 1-turn observe+act batches with normalized coo
       settle_ms: 0,
       actions: [
         { op: "click", x: 500, y: 500 },
-        { op: "type_human", text: "hi", wpm: 200 },
+        { op: "type_human", text: "hi there", wpm: 200 },
       ],
     });
     assert.equal(acted.isError, false);
     assert.equal(acted.content[1].type, "image");
     assert.ok(h.skyCalls.some((c: any) => c.request.method === "click"));
-    assert.ok(h.skyCalls.filter((c: any) => c.request.method === "type_text").length >= 2);
+    assert.ok(h.skyCalls.some((c: any) => c.request.method === "press_key" && c.request.args[0]?.key === "Space"));
+    assert.ok(h.skyCalls.filter((c: any) => c.request.method === "type_text").length >= 7);
   } finally {
     h.close();
   }

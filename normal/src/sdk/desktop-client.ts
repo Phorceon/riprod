@@ -250,8 +250,10 @@ export class WindowsDesktopClient {
   }
 
   async type_text(input: { text: string }): Promise<unknown> {
-    const text = nonEmptyString(input?.text, "text");
-    return this.input("desktop_type_text", { text }, false);
+    if (typeof input?.text !== "string" || input.text.length === 0) {
+      throw validationError("text must be a non-empty string");
+    }
+    return this.input("desktop_type_text", { text: input.text }, false);
   }
 
   async press_key(input: { key: string }): Promise<unknown> {

@@ -326,8 +326,10 @@ export class WindowsComputerUseClient {
 
   async type_text(input: TextInput): Promise<unknown> {
     const normalized = normalizeWindowedInput(input);
-    const text = nonEmptyString(input.text, "text");
-    const params = { ...normalized, text };
+    if (typeof input.text !== "string" || input.text.length === 0) {
+      throw validationError("text must be a non-empty string");
+    }
+    const params = { ...normalized, text: input.text };
     await this.preflight("type_text", params, normalized.window);
     return this.request("type_text", params);
   }

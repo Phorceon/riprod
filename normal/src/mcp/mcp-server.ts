@@ -764,6 +764,10 @@ export class OpenCuaMcpServer {
     const sendChar = async (ch: string) => {
       if (ch === "\n") {
         await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "Enter" } : { key: "Enter" }, meta);
+      } else if (ch === " ") {
+        await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "Space" } : { key: "Space" }, meta);
+      } else if (ch === "\t") {
+        await this.invokeSky(win ? "press_key" : "desktop_press_key", win ? { window: win, key: "Tab" } : { key: "Tab" }, meta);
       } else {
         await this.invokeSky(win ? "type_text" : "desktop_type_text", win ? { window: win, text: ch } : { text: ch }, meta);
       }
