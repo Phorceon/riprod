@@ -305,19 +305,24 @@ describe("skydive-native clean-room engine", () => {
     const init = (await mcp.dispatch("initialize", {})) as Record<string, unknown>;
     assert.equal(init.protocolVersion, "2025-06-18");
     const list = (await mcp.dispatch("tools/list", {})) as { tools: Array<{ name: string }> };
+    assert.ok(list.tools.some((t) => t.name === "thunder_observe"));
+    assert.ok(list.tools.some((t) => t.name === "thunder_act"));
     assert.ok(list.tools.some((t) => t.name === "thunder_capture"));
     assert.ok(list.tools.some((t) => t.name === "thunder_exec"));
 
-    const cap = (await mcp.dispatch("tools/call", { name: "thunder_capture", arguments: {} })) as { content: Array<{ type: string }>; isError: boolean };
-    assert.equal(cap.isError, false);
-    assert.equal(cap.content.length, 2);
-    assert.equal(cap.content[1].type, "image");
+    const obs = (await mcp.dispatch("tools/call", { name: "thunder_observe", arguments: {} })) as { content: Array<{ type: string; text?: string }>; isError: boolean };
+    assert.equal(obs.isError, false);
+    assert.equal(obs.content.length, 2);
+    assert.ok(obs.content[0].text?.includes("Calculator"));
+    assert.equal(obs.content[1].type, "image");
 
-    const ex = (await mcp.dispatch("tools/call", {
-      name: "thunder_exec",
-      arguments: { actions: [{ op: "click", x: 500, y: 500 }, { op: "type_human", text: "hi", wpm: 80 }] },
-    })) as { isError: boolean };
-    assert.equal(ex.isError, false);
+    const act = (await mcp.dispatch("tools/call", {
+      name: "thunder_act",
+      arguments: { actions: [{ op: "click", x: 500, y: 500 }, { op: "type_human", text: "hi", wpm: 80 }], settle_ms: 0 },
+    })) as { content: Array<{ type: string }>; isError: boolean };
+    assert.equal(act.isError, false);
+    assert.equal(act.content.length, 2);
+    assert.equal(act.content[1].type, "image");
     assert.equal(executed.length, 1);
     assert.equal(executed[0][0].x, 500 + Math.round(0.5 * 855));
     assert.equal(executed[0][1].op, "type_human");

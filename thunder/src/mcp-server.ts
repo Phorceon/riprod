@@ -23,6 +23,44 @@ interface JsonRpcReq {
 
 const TOOLS = [
   {
+    name: "thunder_observe",
+    description:
+      "START HERE: Returns open windows + a fast resized JPEG screenshot (~30ms) in ONE call. All click/move/drag x,y coordinates in thunder_act use NORMALIZED 0..1000 coords (0,0=top-left, 1000,1000=bottom-right of the returned image).",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        window: { anyOf: [{ type: "string" }, { type: "integer" }], description: "Optional window title substring or ID to capture (omit for full screen)." },
+        max_side: { type: "integer", minimum: 128, maximum: 1920 },
+      },
+    },
+  },
+  {
+    name: "thunder_act",
+    description:
+      "PREFERRED ACTION TOOL: Focuses window (if given), runs an atomic batch of actions, and AUTOMATICALLY returns a fresh screenshot after executing (1 turn instead of 2!). " +
+      "All x,y coords are NORMALIZED 0..1000 of the last observed frame. " +
+      "Examples: [{\"op\":\"click\",\"x\":500,\"y\":350}, {\"op\":\"type_human\",\"text\":\"Hello!\",\"wpm\":80}] or [{\"op\":\"key\",\"keys\":[\"ctrl\",\"a\"]}, {\"op\":\"type\",\"text\":\"hi\"}]. " +
+      "Ops: click({op:'click',x,y,button?,count?}), move, drag({op:'drag',from_x,from_y,to_x,to_y}), scroll({op:'scroll',x?,y?,notches}), " +
+      "type({op:'type',text,human?,wpm?,typo_rate?}), type_human({op:'type_human',text,wpm?,typo_rate?}), key({op:'key',keys:['ctrl','c']}), " +
+      "hold_key({op:'hold_key',key?|keys?,duration_ms}), hold_mouse({op:'hold_mouse',button?,duration_ms}), move_relative({op:'move_relative',dx,dy,steps?}), " +
+      "jump_place({op:'jump_place',count?}), activate({op:'activate',window}), launch({op:'launch',app}), wait({op:'wait',ms}).",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["actions"],
+      properties: {
+        actions: { type: "array", items: { type: "object" }, minItems: 1 },
+        window: { anyOf: [{ type: "string" }, { type: "integer" }] },
+        observe_after: { type: "boolean", description: "Return fresh screenshot after actions finish (default: true)." },
+        settle_ms: { type: "integer", minimum: 0, maximum: 5000, description: "Wait ms before post-action screenshot (default: 150)." },
+        abort_on_escape: { type: "boolean" },
+      },
+    },
+  },
+  {
     name: "thunder_windows",
     description: "List open visible windows with bounds and focus state (Windows & macOS).",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -163,7 +201,7 @@ export class ThunderMcpServer {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "riprod-thunder", version: "1.0.0" },
           instructions:
-            "Use thunder_windows, thunder_capture, and thunder_exec (0..1000 normalized coords) for low-latency cross-platform Windows & macOS Computer Use.",
+            "FAST WORKFLOW (do NOT inspect files or write scripts): 1) Call thunder_observe() once to see windows + screen. 2) Call thunder_act({window, actions:[...]}) — it uses 0..1000 normalized coords and auto-returns the updated screenshot in 1 turn! Use type_human for natural real-time typing, type for instant text, key for chords.",
         };
       case "notifications/initialized":
       case "initialized":
@@ -182,6 +220,71 @@ export class ThunderMcpServer {
 
   private async callTool(name: string, args: Record<string, unknown>): Promise<{ content: Array<Record<string, unknown>>; isError: boolean }> {
     try {
+      if (name === "thunder_observe") {
+        const wins = await this.daemon.windows();
+        const f = await this.daemon.capture({
+          window: args.window as string | number | undefined,
+          maxSide: typeof args.max_side === "number" ? args.max_side : 768,
+          quality: 72,
+        });
+        this.lastFrame = f;
+        const summary = {
+          coords: "0..1000 normalized (0,0=top-left, 1000,1000=bottom-right)",
+          frame: { width: f.width, height: f.height, rect: f.rect, focused: f.focused, dhash: f.dhash, captureMs: f.captureMs },
+          windows: wins.slice(0, 12).map((w) => ({ id: w.id, title: w.title, process: w.process, focused: w.focused })),
+        };
+        return {
+          content: [
+            { type: "text", text: JSON.stringify(summary) },
+            { type: "image", data: f.base64, mimeType: "image/jpeg" },
+          ],
+          isError: false,
+        };
+      }
+      if (name === "thunder_act") {
+        const rawActions = Array.isArray(args.actions) ? (args.actions as Array<Record<string, unknown>>) : [];
+        if (rawActions.length === 0) throw new Error("actions must be a non-empty array");
+        if (args.window !== undefined) {
+          await this.daemon.activate(args.window as string | number).catch(() => {});
+        }
+        const frame =
+          this.lastFrame ??
+          (await this.daemon.capture({
+            window: args.window as string | number | undefined,
+            maxSide: 640,
+            quality: 65,
+          }));
+        const mapped: Array<Record<string, unknown>> = [];
+        for (const item of rawActions) {
+          const act: Action | null = normalizeAction(item);
+          if (act && act.op !== "done") mapped.push(mapFrameActionToScreen(act, frame));
+        }
+        const res = await this.daemon.exec(mapped, args.abort_on_escape !== false);
+        if (args.observe_after === false) {
+          return { content: [{ type: "text", text: JSON.stringify(res) }], isError: false };
+        }
+        const settleMs = typeof args.settle_ms === "number" ? args.settle_ms : 150;
+        if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+        const after = await this.daemon.capture({
+          window: args.window as string | number | undefined,
+          maxSide: 768,
+          quality: 72,
+        });
+        this.lastFrame = after;
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                exec: res,
+                frame: { width: after.width, height: after.height, focused: after.focused, dhash: after.dhash, captureMs: after.captureMs },
+              }),
+            },
+            { type: "image", data: after.base64, mimeType: "image/jpeg" },
+          ],
+          isError: false,
+        };
+      }
       if (name === "thunder_windows") {
         const wins = await this.daemon.windows();
         return { content: [{ type: "text", text: JSON.stringify(wins, null, 2) }], isError: false };

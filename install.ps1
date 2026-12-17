@@ -87,8 +87,16 @@ if ($UserPath.Split(";") -notcontains $BinDir) {
   $env:PATH = "$BinDir;$env:PATH"
 }
 
+$SkillSrc = Join-Path $InstallDir "skills\riprod\SKILL.md"
+if (Test-Path $SkillSrc) {
+  foreach ($sdir in @((Join-Path $env:USERPROFILE ".agents\skills\riprod"), (Join-Path $env:USERPROFILE ".claude\skills\riprod"))) {
+    New-Item -ItemType Directory -Force -Path $sdir | Out-Null
+    Copy-Item -Path $SkillSrc -Destination (Join-Path $sdir "SKILL.md") -Force
+  }
+}
+
 Write-Host ""
-Write-Host "Riprod installed to $InstallDir!" -ForegroundColor Green
+Write-Host "Riprod installed to $InstallDir! (Agent skill installed to ~/.agents/skills/riprod)" -ForegroundColor Green
 Write-Host "Commands: riprod setup | riprod doctor | riprod run ""..."" | riprod mcp | riprod acp | riprod normal mcp" -ForegroundColor Gray
 
 if ($env:RIPROD_SKIP_SETUP -ne "1") {

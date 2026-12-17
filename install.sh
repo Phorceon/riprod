@@ -82,8 +82,15 @@ if ! echo ":$PATH:" | grep -q ":$BIN_DIR:"; then
   export PATH="$BIN_DIR:$PATH"
 fi
 
+if [ -f "$INSTALL_DIR/skills/riprod/SKILL.md" ]; then
+  for sdir in "$HOME/.agents/skills/riprod" "$HOME/.claude/skills/riprod"; do
+    mkdir -p "$sdir"
+    cp "$INSTALL_DIR/skills/riprod/SKILL.md" "$sdir/SKILL.md"
+  done
+fi
+
 echo ""
-echo "Riprod installed to $INSTALL_DIR!"
+echo "Riprod installed to $INSTALL_DIR! (Agent skill installed to ~/.agents/skills/riprod)"
 echo "Permissions reminder: System Settings -> Privacy & Security -> enable Screen Recording & Accessibility for your Terminal."
 echo "Commands: riprod setup | riprod doctor | riprod run \"...\" | riprod mcp | riprod acp"
 
